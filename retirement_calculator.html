@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Retirement Target vs Withdrawal Percent</title>
+  <script src="https://www.gstatic.com/charts/loader.js"></script>
+  <style>
+    :root { --panel-max: 420px; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif; color:#222; }
+    header { padding: 16px 18px 0; }
+    h1 { margin: 4px 0 10px; font-size: 22px; }
+    .page { display:flex; gap:18px; padding:12px 18px 24px; flex-wrap:wrap; }
+    .panel { flex:1 1 280px; max-width: var(--panel-max); }
+    .chart-wrap { flex:3 1 560px; min-width:300px; }
+    .box { border:1px solid #ddd; border-radius:10px; background:#fff; padding:14px; }
+    .row { display:flex; flex-direction:column; gap:6px; margin-bottom:10px; }
+    .row label { font-size:12px; color:#555; }
+    .row input { padding:8px 10px; font-size:14px; border:1px solid #ccc; border-radius:6px; }
+    .btn { padding:10px 14px; font-size:14px; border:none; border-radius:8px; background:#1a73e8; color:#fff; cursor:pointer; width:100%; }
+    .btn:hover { background:#155fc0; }
+    .muted { color:#666; font-size:12px; margin-top:8px; }
+    .stack { display:flex; flex-direction:column; gap:10px; }
+    .tag { font-size:12px; font-weight:600; color:#444; }
+    #chart { width:100%; height:650px; }
+    @media (max-width: 900px) {
+      .panel { max-width: 100%; }
+      .chart-wrap { min-width: 100%; }
+      #chart { height: 520px; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Retirement Target vs Withdrawal Percent</h1>
+  </header>
+
+  <div class="page">
+    <!-- LEFT: inputs (stacked) -->
+    <div class="panel">
+      <div class="box">
+        <div class="row">
+          <label for="initial">Initial balance ($)</label>
+          <input id="initial" type="text" value="130000" inputmode="decimal" />
+        </div>
+        <div class="row">
+          <label for="monthly">Saving per month ($)</label>
+          <input id="monthly" type="text" value="3000" inputmode="decimal" />
+        </div>
+        <div class="row">
+          <label for="apy">APY on savings (%)</label>
+          <input id="apy" type="number" step="0.1" min="0" value="7" />
+        </div>
+        <div class="row">
+          <label for="highlightPct">Percent to highlight (%)</label>
+          <input id="highlightPct" type="number" step="0.1" min="0.1" max="50" value="6.0" />
+        </div>
+        <button class="btn" id="recalc">Recalculate &amp; Update</button>
+        <p class="muted">Legend shows time to reach at the selected percent and stars (★) mark where your current balance intersects each line.</p>
+      </div>
+
+      <div class="box" style="margin-top:12px;">
+        <div class="tag">Monthly Withdrawal ($)</div>
+        <div class="stack">
+          <div class="row">
+            <label for="w1">#1</label>
+            <input id="w1" type="text" value="2000" inputmode="decimal" />
+          </div>
+          <div class="row">
+            <label for="w2">#2</label>
+            <input id="w2" type="text" value="1500" inputmode="decimal" />
+          </div>
+          <div class="row">
+            <label for="w3">#3</label>
+            <input id="w3" type="text" value="1000" inputmode="decimal" />
+          </div>
+          <div class="row">
+            <label for="w4">#4</label>
+            <input id="w4" type="text" value="500" inputmode="decimal" />
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- RIGHT: chart -->
+    <div class="chart-wrap">
+      <div id="chart" class="box"></div>
+    </div>
+  </div>
+
+  <script>
+    google.charts.load('current', {'packages':['corechart']});
+    google.charts.setOnLoadCallback(init);
+
+    let chart, data, options;
+
+    function init() {
+      drawChart();
+      document.getElementById('recalc').addEventListener('click', drawChart);
+      // Redraw on resize
+      window.addEventListener('resize', () => chart && chart.draw(data, options));
+    }
+
+    function parseMoney(id) {
+      const raw = document.getElementById(id).value.replace(/[^0-9.\-]/g, '');
+      const v = parseFloat(raw);
+      return isNaN(v) ? 0 : v;
+    }
+
+    function monthsToTarget(target, P0, PMT, r) {
+      if (target <= P0) return 0;
+      if (PMT <= 0 && r <= 0) return Infinity;
+      let lo = 0, hi = 2000; // up to ~166 years
+      function FV(n) {
+        const a = Math.pow(1+r, n);
+        if (r === 0) return P0 + PMT * n;
+        return P0 * a + PMT * (a - 1) / r;
+      }
+      if (FV(hi) < target) return Infinity;
+      for (let i=0;i<80;i++){
+        const mid=(lo+hi)/2;
+        if (FV(mid) >= target) hi=mid; else lo=mid;
+        if (hi-lo < 1e-6) break;
+      }
+      return hi;
+    }
+
+    function legendLabel(short, months, pct) {
+      if (!isFinite(months)) return `${short} — NR @ ${pct}%`;
+      return `${short} — ${Math.ceil(months)} mo @ ${pct}%`;
+    }
+
+    function drawChart() {
+      const initial = parseMoney('initial');
+      const monthly = parseMoney('monthly');
+      const apy = parseFloat(document.getElementById('apy').value) / 100.0;
+      const r = Math.pow(1 + apy, 1/12) - 1;
+      const pctHighlight = +(parseFloat(document.getElementById('highlightPct').value) || 6).toFixed(1);
+      const hPct = pctHighlight / 100;
+
+      // Withdrawal values (stacked inputs)
+      const withdrawals = [
+        parseMoney('w1'), // default 2000
+        parseMoney('w2'), // 1500
+        parseMoney('w3'), // 1000
+        parseMoney('w4')  // 500
+      ];
+      const shortLabels = withdrawals.map(w => (w/1000).toFixed(1) + 'k/mo');
+
+      data = new google.visualization.DataTable();
+      data.addColumn('number', 'Percent');
+
+      // Value, tooltip, annotation per main line
+      for (let i=0; i<withdrawals.length; i++) {
+        data.addColumn('number', '');
+        data.addColumn({type:'string', role:'tooltip', p:{html:true}});
+        data.addColumn({type:'string', role:'annotation'});
+      }
+      // Star series (value + tooltip) per line
+      for (let i=0; i<withdrawals.length; i++) {
+        data.addColumn('number', '');
+        data.addColumn({type:'string', role:'tooltip', p:{html:true}});
+      }
+
+      function required(monthlyW, p){ return (monthlyW*12)/p; }
+      function money(v){ return v.toLocaleString(undefined,{maximumFractionDigits:0}); }
+      function monthsFmt(m){ if(!isFinite(m)) return 'NR'; const mo=Math.ceil(m); return `${mo} mo (~${(mo/12).toFixed(1)} yr)`; }
+      function tip(label,p,y,m){
+        return `<div style="padding:6px 8px;">
+          <div style="font-weight:600;margin-bottom:4px;">${label}</div>
+          <div>Percent: <b>${(p*100).toFixed(2)}%</b></div>
+          <div>Required: <b>$${money(y)}</b></div>
+          <div>Time to reach: <b>${monthsFmt(m)}</b></div>
+        </div>`;
+      }
+
+      // Dense percent steps for smooth hover
+      const percents=[];
+      for(let p=0.12; p>=0.035-1e-9; p-=0.001) percents.push(+p.toFixed(3));
+
+      // Precompute “time to reach” at highlighted percent for legend
+      const yH = withdrawals.map(w => required(w, hPct));
+      const mH = yH.map(y => monthsToTarget(y, initial, monthly, r));
+
+      // Percent where initial balance == required capital for each withdrawal
+      const pStar = withdrawals.map(w => (initial>0 ? (w*12)/initial : NaN));
+
+      percents.forEach(p => {
+        const yVals = withdrawals.map(w => required(w, p));
+        const mVals = yVals.map(y => monthsToTarget(y, initial, monthly, r));
+        const isH = Math.abs(p - hPct) < 0.00051; // annotate near selected %
+
+        // Star values: place star only near its exact percent (rounded to 0.1%)
+        const starVals = withdrawals.map((w,k)=>{
+          const ps = pStar[k];
+          if(!isFinite(ps)) return [null,null];
+          if(ps < 0.035-1e-9 || ps > 0.12+1e-9) return [null,null];
+          const match = Math.abs(p - Math.round(ps*1000)/1000) < 0.00051;
+          if(!match) return [null,null];
+          return [initial, `<div style="padding:6px 8px;"><b>★ Initial balance</b><br>Series: ${shortLabels[k]}<br>Percent: <b>${(ps*100).toFixed(2)}%</b><br>Value: <b>$${money(initial)}</b></div>`];
+        });
+
+        data.addRow([
+          p,
+          yVals[0], tip(`${withdrawals[0].toLocaleString()}/mo`, p, yVals[0], mVals[0]), isH ? monthsFmt(mVals[0]) : null,
+          yVals[1], tip(`${withdrawals[1].toLocaleString()}/mo`, p, yVals[1], mVals[1]), isH ? monthsFmt(mVals[1]) : null,
+          yVals[2], tip(`${withdrawals[2].toLocaleString()}/mo`, p, yVals[2], mVals[2]), isH ? monthsFmt(mVals[2]) : null,
+          yVals[3], tip(`${withdrawals[3].toLocaleString()}/mo`, p, yVals[3], mVals[3]), isH ? monthsFmt(mVals[3]) : null,
+          starVals[0][0], starVals[0][1],
+          starVals[1][0], starVals[1][1],
+          starVals[2][0], starVals[2][1],
+          starVals[3][0], starVals[3][1]
+        ]);
+      });
+
+      // Legend labels (compact) with time at highlighted percent
+      data.setColumnLabel(1,  legendLabel(shortLabels[0], mH[0], pctHighlight));
+      data.setColumnLabel(4,  legendLabel(shortLabels[1], mH[1], pctHighlight));
+      data.setColumnLabel(7,  legendLabel(shortLabels[2], mH[2], pctHighlight));
+      data.setColumnLabel(10, legendLabel(shortLabels[3], mH[3], pctHighlight));
+
+      const colors = ['#3366cc','#dc3912','#ff9900','#109618','#3366cc','#dc3912','#ff9900','#109618'];
+
+      options = {
+        title: 'Required Capital vs Withdrawal %',
+        colors,
+        legend: { position: 'top', maxLines: 2, textStyle: {fontSize: 12} },
+        chartArea: { top: 90, left: 80, right: 20, bottom: 60 },
+        hAxis: { title: 'Percent', format:'percent', direction: -1, viewWindow: { min: 0.035, max: 0.12 } },
+        vAxis: { title: 'Value ($)' },
+        pointSize: 2,
+        lineWidth: 3,
+        annotations: { stem: { length: 8 }, style: 'point', textStyle: {fontSize: 11} },
+        crosshair: { trigger: 'both', orientation: 'both' },
+        tooltip: { trigger: 'both', isHtml: true },
+        // Configure star series (last four) to be star markers, no lines
+        series: {
+          4: { lineWidth: 0, pointSize: 12, pointShape: 'star', visibleInLegend: false },
+          5: { lineWidth: 0, pointSize: 12, pointShape: 'star', visibleInLegend: false },
+          6: { lineWidth: 0, pointSize: 12, pointShape: 'star', visibleInLegend: false },
+          7: { lineWidth: 0, pointSize: 12, pointShape: 'star', visibleInLegend: false }
+        }
+      };
+
+      chart = new google.visualization.ScatterChart(document.getElementById('chart'));
+      chart.draw(data, options);
+    }
+  </script>
+</body>
+</html>
